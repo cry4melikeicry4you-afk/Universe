@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UNIVERSE</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;1,300&family=Space+Mono:wght@400&display=swap');
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  :root { --gold: #c9a84c; --pale: #f0e6d3; --deep: #03060f; }
+  body { background: var(--deep); overflow: hidden; font-family: 'Cormorant Garamond', serif; cursor: none; }
+  canvas { display: block; position: fixed; top: 0; left: 0; }
+
+  #ui { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
+  #title { position: absolute; top: 40px; left: 48px; }
+  #title h1 {
+    font-weight: 300; font-size: clamp(1.8rem, 4vw, 4rem);
+    letter-spacing: 0.35em; color: var(--pale); text-transform: uppercase;
+    opacity: 0; animation: fadeUp 2s 0.5s forwards;
+  }
+  #title p {
+    font-family: 'Space Mono', monospace; font-size: 0.55rem;
+    letter-spacing: 0.2em; color: var(--gold);
+    opacity: 0; animation: fadeUp 2s 1s forwards; margin-top: 5px; text-transform: uppercase;
+  }
+  #stats {
+    position: absolute; bottom: 40px; right: 48px; text-align: right;
+    opacity: 0; animation: fadeUp 2s 1.8s forwards;
+  }
+  #stats div {
+    font-family: 'Space Mono', monospace; font-size: 0.5rem;
+    letter-spacing: 0.15em; color: rgba(201,168,76,0.55); line-height: 2.2; text-transform: uppercase;
+  }
+  #stats span { color: var(--pale); }
+  #hints {
+    position: absolute; bottom: 40px; left: 48px;
+    opacity: 0; animation: fadeUp 2s 2.2s forwards;
+  }
+  #hints div {
+    font-family: 'Space Mono', monospace; font-size: 0.48rem;
+    letter-spacing: 0.1em; color: rgba(240,230,211,0.25); line-height: 2.3; text-transform: uppercase;
+  }
+  #hints span { color: rgba(201,168,76,0.65); }
+  #modeFlash {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%);
+    font-weight: 300; font-style: italic; text-transform: uppercase;
+    font-size: clamp(2.5rem, 9vw, 8rem); letter-spacing: 0.05em;
+    color: rgba(201,168,76,0.07); pointer-events: none;
+    transition: opacity 0.6s; white-space: nowrap;
+  }
+  #vignette {
+    position: fixed; inset: 0;
+    background: radial-gradient(ellipse at center, transparent 45%, rgba(3,6,15,0.75) 100%);
+    pointer-events: none; z-index: 5;
+  }
+  #curDot {
+    position: fixed; width: 6px; height: 6px;
+    background: var(--gold); border-radius: 50%;
+    pointer-events: none; z-index: 100;
+    transform: translate(-50%,-50%); opacity: 0.9;
+  }
+  #curRing {
+    position: fixed; width: 28px; height: 28px;
+    border: 1px solid rgba(201,168,76,0.4); border-radius: 50%;
+    pointer-events: none; z-index: 99;
+    transform: translate(-50%,-50%);
+    transition: width 0.25s, height 0.25s;
+  }
+  @keyframes fadeUp {
+    from { opacity: 0; transform: translateY(10px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="vignette"></div>
+<div id="curDot"></div>
+<div id="curRing"></div>
+<div id="ui">
+  <div id="title">
+    <h1>Universe</h1>
+    <p>Particle Field — Interactive</p>
+  </div>
+  <div id="modeFlash">Spectrum</div>
+  <div id="stats">
+    <div>Particles &nbsp;<span id="pCount">0</span></div>
+    <div>Mode &nbsp;<span id="modeLabel">SPECTRUM</span></div>
+  </div>
+  <div id="hints">
+    <div><span>Click</span> — Attract</div>
+    <div><span>Right click</span> — Repel</div>
+    <div><span>Scroll</span> — Force strength</div>
+    <div><span>Space</span> — Color mode</div>
+    <div><span>R</span> — Reset</div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const curDot = document.getElementById('curDot');
+const curRing = document.getElementById('curRing');
+const modeFlash = document.getElementById('modeFlash');
+const pCountEl = document.getElementById('pCount');
+const modeLabelEl = document.getElementById('modeLabel');
+
+let W, H;
+const resize = () => { W = canvas.width = window.innerWidth; H = canvas.height = window.innerHeight; };
+resize();
+window.addEventListener('resize', resize);
+
+let mx = -999, my = -999, mDown = false, mRight = false;
+let forceStr = 1.0;
+let colorMode = 0;
+const CMODES = ['SPECTRUM','GOLD','NEBULA','ICE'];
+const CNAMES  = ['Spectrum','Gold','Nebula','Ice'];
+
+// Capped particle count for smooth perf
+const N = Math.min(500, Math.floor(W * H / 3500));
+
+// Spatial grid cell size matches connection distance
+const CELL = 85;
+let grid = {};
+
+const buildGrid = () => {
+  grid = {};
+  for (let i = 0; i < particles.length; i++) {
+    const k = (Math.floor(particles[i].x / CELL) * 10000 + Math.floor(particles[i].y / CELL));
+    if (!grid[k]) grid[k] = [];
+    grid[k].push(i);
+  }
+};
+
+class Particle {
+  constructor() { this.reset(); this.age = Math.random() * 400; }
+  reset() {
+    this.x = Math.random() * W; this.y = Math.random() * H;
+    this.vx = (Math.random()-0.5)*1.1; this.vy = (Math.random()-0.5)*1.1;
+    this.ax = 0; this.ay = 0;
+    this.mass = 0.6 + Math.random()*1.2;
+    this.r = 0.7 + this.mass * 0.45;
+    this.hue = Math.random()*360;
+    this.trail = [];
+  }
+
+  color(a) {
+    const h = (this.hue + this.age * 0.04) % 360;
+    switch(colorMode) {
+      case 0: return `hsla(${h},75%,68%,${a})`;
+      case 1: return `hsla(${42 + Math.sin(this.age*.02)*14},90%,60%,${a})`;
+      case 2: return `hsla(${265 + (this.hue%80)*.4},65%,65%,${a})`;
+      case 3: return `hsla(${185 + (this.hue%50)*.3},55%,78%,${a})`;
+    }
+  }
+
+  update() {
+    this.age++;
+    this.trail.push({x: this.x, y: this.y});
+    if (this.trail.length > 4) this.trail.shift();
+
+    const dx = mx - this.x, dy = my - this.y;
+    const dist = Math.hypot(dx, dy) + 1;
+    if (dist < 270) {
+      const f = (forceStr * 480) / (dist * dist + 110);
+      const dir = mDown ? 1 : mRight ? -1.4 : 0;
+      this.ax += (dx/dist) * f * dir / this.mass;
+      this.ay += (dy/dist) * f * dir / this.mass;
+    }
+
+    this.ax += (Math.random()-.5)*.012;
+    this.ay += (Math.random()-.5)*.012;
+
+    this.vx = (this.vx + this.ax) * .988;
+    this.vy = (this.vy + this.ay) * .988;
+    const spd = Math.hypot(this.vx, this.vy);
+    const max = 5.5 + forceStr;
+    if (spd > max) { this.vx *= max/spd; this.vy *= max/spd; }
+
+    this.x += this.vx; this.y += this.vy;
+    this.ax = 0; this.ay = 0;
+    if (this.x < -4) this.x = W+4; else if (this.x > W+4) this.x = -4;
+    if (this.y < -4) this.y = H+4; else if (this.y > H+4) this.y = -4;
+  }
+
+  draw() {
+    if (this.trail.length > 1) {
+      ctx.beginPath();
+      ctx.moveTo(this.trail[0].x, this.trail[0].y);
+      for (let i = 1; i < this.trail.length; i++) ctx.lineTo(this.trail[i].x, this.trail[i].y);
+      ctx.strokeStyle = this.color(0.13);
+      ctx.lineWidth = this.r * .55;
+      ctx.stroke();
+    }
+    // Glow
+    const g = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, this.r*3.2);
+    g.addColorStop(0, this.color(.5));
+    g.addColorStop(1, this.color(0));
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r*3.2, 0, Math.PI*2);
+    ctx.fillStyle = g;
+    ctx.fill();
+    // Core
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r, 0, Math.PI*2);
+    ctx.fillStyle = this.color(1);
+    ctx.fill();
+  }
+}
+
+let particles = [];
+const init = () => { particles = Array.from({length: N}, () => new Particle()); };
+init();
+pCountEl.textContent = N;
+
+const CONN2 = 80 * 80;
+const drawConnections = () => {
+  buildGrid();
+  const cx = Math.floor(mx / CELL), cy = Math.floor(my / CELL);
+  ctx.lineWidth = 0.35;
+  for (let i = 0; i < particles.length; i++) {
+    const p = particles[i];
+    const px = Math.floor(p.x/CELL), py = Math.floor(p.y/CELL);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const k = (px+dx)*10000 + (py+dy);
+        const cell = grid[k];
+        if (!cell) continue;
+        for (const j of cell) {
+          if (j <= i) continue;
+          const q = particles[j];
+          const ex = p.x-q.x, ey = p.y-q.y;
+          const d2 = ex*ex + ey*ey;
+          if (d2 < CONN2) {
+            ctx.strokeStyle = `rgba(201,168,76,${(1-Math.sqrt(d2)/80)*.09})`;
+            ctx.beginPath(); ctx.moveTo(p.x,p.y); ctx.lineTo(q.x,q.y); ctx.stroke();
+          }
+        }
+      }
+    }
+  }
+};
+
+let aura = 0, frame = 0;
+const loop = () => {
+  requestAnimationFrame(loop);
+  frame++;
+
+  ctx.fillStyle = 'rgba(3,6,15,0.22)';
+  ctx.fillRect(0, 0, W, H);
+
+  // Aura
+  if (mDown || mRight) aura = Math.min(1, aura+.1); else aura *= .82;
+  if (aura > 0.01) {
+    const c = mRight ? '201,76,110' : '76,123,201';
+    const pulse = (Math.sin(Date.now()*.005)+1)*.5;
+    const g = ctx.createRadialGradient(mx,my,0,mx,my,100+pulse*22);
+    g.addColorStop(0, `rgba(${c},${.1*aura})`);
+    g.addColorStop(1,'transparent');
+    ctx.beginPath(); ctx.arc(mx,my,122+pulse*22,0,Math.PI*2);
+    ctx.fillStyle = g; ctx.fill();
+  }
+
+  if (frame % 3 === 0) drawConnections();
+  for (const p of particles) { p.update(); p.draw(); }
+};
+loop();
+
+// Events
+window.addEventListener('mousemove', e => {
+  mx = e.clientX; my = e.clientY;
+  curDot.style.left = mx+'px'; curDot.style.top = my+'px';
+  curRing.style.left = mx+'px'; curRing.style.top = my+'px';
+});
+window.addEventListener('mousedown', e => { if(e.button===2){mRight=true;mDown=false;}else{mDown=true;mRight=false;} });
+window.addEventListener('mouseup',   e => { if(e.button===2)mRight=false; else mDown=false; });
+window.addEventListener('contextmenu', e => e.preventDefault());
+window.addEventListener('wheel', e => {
+  forceStr = Math.max(.2, Math.min(4, forceStr - e.deltaY*.001));
+  const s = 24 + forceStr * 8;
+  curRing.style.width = s+'px'; curRing.style.height = s+'px';
+});
+window.addEventListener('keydown', e => {
+  if (e.code==='Space') {
+    e.preventDefault();
+    colorMode = (colorMode+1) % CMODES.length;
+    modeFlash.textContent = CNAMES[colorMode];
+    modeFlash.style.opacity = '1';
+    modeLabelEl.textContent = CMODES[colorMode];
+    setTimeout(()=> modeFlash.style.opacity='', 1000);
+  }
+  if (e.key==='r'||e.key==='R') init();
+});
+window.addEventListener('touchmove', e => {
+  e.preventDefault();
+  const t=e.touches[0]; mx=t.clientX; my=t.clientY; mDown=true;
+},{passive:false});
+window.addEventListener('touchstart', e=>{ const t=e.touches[0]; mx=t.clientX; my=t.clientY; mDown=true; });
+window.addEventListener('touchend', ()=> mDown=false);
+</script>
+</body>
+</html>
